@@ -90,8 +90,11 @@ fun HomeStage() {
 
             val panel = attachments.entity(id = "panel")
             panel?.apply {
-                // Clear of the building and cameras: lower and toward the user.
-                components[TransformComponent::class.java]?.setPosition(Vector3(0.0f, 1.1f, -0.8f))
+                // Below eye line and within easy reach; tilted up toward the viewer.
+                components[TransformComponent::class.java]?.apply {
+                    setPosition(Vector3(0.0f, 0.75f, -1.5f))
+                    setEulerAngles(EulerAngles(22f, 0f, 0f))
+                }
                 content.addEntity(this)
             }
         },
@@ -125,13 +128,14 @@ private fun applyState(handles: SceneHandles, coverage: CoverageResult, rearEnab
  * Builds every entity exactly once. The root is rotated and pushed back so the
  * user sees an oblique corner: the rear facade plus one adjacent (covered)
  * facade, with all cameras and frusta out in front, never surrounding the user.
+ * With the 150-deg yaw, the rear and left facades face the viewer.
  */
 private fun buildScene(addEntity: (Entity) -> Unit, handles: SceneHandles) {
     val root = Entity()
     root.components[TransformComponent::class.java]?.apply {
         // Push the scene well forward so no frustum reaches the viewer.
         setPosition(Vector3(0f, 1.25f, -3.2f))
-        // Yaw ~150 deg: the rear facade and the right facade both face the user.
+        // Yaw ~150 deg: the rear facade and the left facade both face the user.
         setEulerAngles(EulerAngles(-12f, 150f, 0f))
         setScaleVector(Vector3(0.85f, 0.85f, 0.85f))
     }

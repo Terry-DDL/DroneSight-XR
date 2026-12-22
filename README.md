@@ -96,9 +96,18 @@ and the count update.
 - PICO Spatial SDK artifacts are the property of their respective owners and are not
   redistributed in this repository.
 
+## Runtime status
+
+Verified on the PICO emulator (`emulator-5554`): the app installed and launched,
+the spatial panel rendered with a readable, clickable **Add rear viewpoint** button,
+and the published count started at **Covered 27 / 36 (75%)**. Clicking the button
+turned the rear facade's patches from red to green, added the rear camera marker and
+its frustum, and updated the count to **36 / 36 (100%)**; clicking again reverted the
+patches to red, removed the rear marker and frustum, and restored **27 / 36 (75%)**.
+A side view showed a camera marker with its frustum aimed at a covered facade. The
+panel did not block the building.
+
 ## Scope and limitations
 
-- Built and unit-tested offline. Emulator/device runtime is **UNVERIFIED** in this
-  delivery — the app was not installed or launched on a headset or emulator here.
 - No backend, networking, storage, CI, real DJI control, camera/passthrough, object
   detection, path planning, or photogrammetry. Not a competition submission.
