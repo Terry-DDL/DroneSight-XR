@@ -3,13 +3,11 @@ package dev.dronesight.xr.content
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pico.spatial.core.ecs.Entity
+import com.pico.spatial.core.ecs.ModelComponent
 import com.pico.spatial.core.ecs.ModelEntity
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.math.Color4
@@ -50,31 +49,55 @@ private val COLOR_UNCOVERED = Color4(0.86f, 0.24f, 0.24f, 1f) // red
 private val COLOR_CAMERA = Color4(0.18f, 0.52f, 0.95f, 1f)    // blue marker
 private val COLOR_FRUSTUM = Color4(0.30f, 0.62f, 0.95f, 1f)   // translucent blue
 
-/** Small flat patch half-size (x/y) and the building, for mesh bounds. */
+/** Small flat patch half-size (x/y). */
 private const val PATCH_HALF = 0.07f
+
+/**
+ * Persistent handles to the entities that change when the rear viewpoint is
+ * toggled. The scene is built once; the update lambda only mutates these.
+ */
+private class SceneHandles {
+    // For each of the 36 samples: a green variant and a red variant at the same
+    // spot. Exactly one is visible, chosen by current coverage.
+    val greenPatches = ArrayList<ModelEntity>(SurveyScene.samples.size)
+    val redPatches = ArrayList<ModelEntity>(SurveyScene.samples.size)
+    // Rear-camera marker and frustum, shown only when the rear viewpoint is on.
+    var rearMarker: ModelEntity? = null
+    var rearFrustum: ModelEntity? = null
+}
+
+private fun ModelEntity.setVisible(visible: Boolean) {
+    components[ModelComponent::class.java]?.isVisible = visible
+}
 
 @Composable
 fun HomeStage() {
     // The only mutable state: whether the optional rear viewpoint is active.
     var rearEnabled by remember { mutableStateOf(false) }
 
-    val cameras = remember(rearEnabled) {
-        if (rearEnabled) SurveyScene.defaultCameras + SurveyScene.rearCamera
-        else SurveyScene.defaultCameras
+    val coverageOff = remember { CoverageCalculator.evaluate(SurveyScene.samples, SurveyScene.defaultCameras) }
+    val coverageOn = remember {
+        CoverageCalculator.evaluate(SurveyScene.samples, SurveyScene.defaultCameras + SurveyScene.rearCamera)
     }
-    val coverage = remember(rearEnabled) {
-        CoverageCalculator.evaluate(SurveyScene.samples, cameras)
-    }
+    val coverage = if (rearEnabled) coverageOn else coverageOff
+
+    val handles = remember { SceneHandles() }
 
     SpatialView(
         initial = { content, attachments ->
-            buildScene({ entity -> content.addEntity(entity) }, SurveyScene.samples, coverage, cameras)
+            buildScene({ entity -> content.addEntity(entity) }, handles)
+            applyState(handles, coverage, rearEnabled)
 
             val panel = attachments.entity(id = "panel")
             panel?.apply {
-                components[TransformComponent::class.java]?.setPosition(Vector3(0f, 1.9f, -1.3f))
+                // Clear of the building and cameras: lower and toward the user.
+                components[TransformComponent::class.java]?.setPosition(Vector3(0.0f, 1.1f, -0.8f))
                 content.addEntity(this)
             }
+        },
+        // Runs on every recomposition (toggle); recolors patches and shows/hides rear entities.
+        update = { _, _ ->
+            applyState(handles, coverage, rearEnabled)
         },
         attachments = {
             AttachmentPanel(id = "panel") {
@@ -88,16 +111,30 @@ fun HomeStage() {
     )
 }
 
-/** Builds all 3D entities for the current coverage snapshot. */
-private fun buildScene(
-    addEntity: (Entity) -> Unit,
-    samples: List<Sample>,
-    coverage: CoverageResult,
-    cameras: List<SurveyCamera>,
-) {
-    // Root entity so everything sits slightly above the floor, in front of the user.
+/** Shows the right patch color per sample and toggles the rear marker/frustum. */
+private fun applyState(handles: SceneHandles, coverage: CoverageResult, rearEnabled: Boolean) {
+    coverage.covered.forEachIndexed { i, isCovered ->
+        handles.greenPatches.getOrNull(i)?.setVisible(isCovered)
+        handles.redPatches.getOrNull(i)?.setVisible(!isCovered)
+    }
+    handles.rearMarker?.setVisible(rearEnabled)
+    handles.rearFrustum?.setVisible(rearEnabled)
+}
+
+/**
+ * Builds every entity exactly once. The root is rotated and pushed back so the
+ * user sees an oblique corner: the rear facade plus one adjacent (covered)
+ * facade, with all cameras and frusta out in front, never surrounding the user.
+ */
+private fun buildScene(addEntity: (Entity) -> Unit, handles: SceneHandles) {
     val root = Entity()
-    root.components[TransformComponent::class.java]?.setPosition(Vector3(0f, 1.0f, -1.4f))
+    root.components[TransformComponent::class.java]?.apply {
+        // Push the scene well forward so no frustum reaches the viewer.
+        setPosition(Vector3(0f, 1.25f, -3.2f))
+        // Yaw ~150 deg: the rear facade and the right facade both face the user.
+        setEulerAngles(EulerAngles(-12f, 150f, 0f))
+        setScaleVector(Vector3(0.85f, 0.85f, 0.85f))
+    }
     addEntity(root)
 
     // 1. The building (a single procedural cuboid).
@@ -107,36 +144,43 @@ private fun buildScene(
         half = Vec3(SurveyScene.HALF_WIDTH, SurveyScene.HALF_HEIGHT, SurveyScene.HALF_DEPTH),
         name = "building",
     )
-    val building = ModelEntity(buildingMesh, SceneMeshes.unlit(COLOR_BUILDING))
-    root.addChild(building)
+    root.addChild(ModelEntity(buildingMesh, SceneMeshes.unlit(COLOR_BUILDING)))
 
-    // 2. One flat patch per sample, colored by coverage status.
+    // Shared meshes and materials reused across all patches.
     val patchMesh = SceneMeshes.meshOf(
         SceneMeshes.boxModel(PATCH_HALF, PATCH_HALF, 0.01f),
         center = Vec3(0f, 0f, 0f),
         half = Vec3(PATCH_HALF, PATCH_HALF, 0.01f),
         name = "patch",
     )
-    samples.forEachIndexed { i, sample ->
-        val color = if (coverage.covered[i]) COLOR_COVERED else COLOR_UNCOVERED
-        val patch = ModelEntity(patchMesh, SceneMeshes.unlit(color))
-        patch.components[TransformComponent::class.java]?.apply {
-            // Nudge patch just outside the facade so it reads clearly.
-            val n = sample.outwardNormal
-            setPosition(
-                Vector3(
-                    sample.position.x + n.x * 0.02f,
-                    sample.position.y + n.y * 0.02f,
-                    sample.position.z + n.z * 0.02f,
-                )
-            )
-            setEulerAngles(facadeEuler(sample.outwardNormal))
-        }
-        root.addChild(patch)
+    val greenMat = SceneMeshes.unlit(COLOR_COVERED)
+    val redMat = SceneMeshes.unlit(COLOR_UNCOVERED)
+
+    // 2. Two coincident patches (green + red) per sample; visibility selects one.
+    SurveyScene.samples.forEach { sample ->
+        val pos = Vector3(
+            sample.position.x + sample.outwardNormal.x * 0.02f,
+            sample.position.y + sample.outwardNormal.y * 0.02f,
+            sample.position.z + sample.outwardNormal.z * 0.02f,
+        )
+        val euler = facadeEuler(sample.outwardNormal)
+
+        val green = ModelEntity(patchMesh, greenMat)
+        green.components[TransformComponent::class.java]?.apply { setPosition(pos); setEulerAngles(euler) }
+        root.addChild(green)
+        handles.greenPatches.add(green)
+
+        val red = ModelEntity(patchMesh, redMat)
+        red.components[TransformComponent::class.java]?.apply { setPosition(pos); setEulerAngles(euler) }
+        root.addChild(red)
+        handles.redPatches.add(red)
     }
 
-    // 3. Camera markers (small cubes) and their frusta (translucent pyramids).
-    cameras.forEach { cam ->
+    // 3. Camera markers and frusta for the default set plus the rear viewpoint.
+    //    Rear entities are recorded so update() can show/hide them.
+    (SurveyScene.defaultCameras + SurveyScene.rearCamera).forEach { cam ->
+        val isRear = cam.id == SurveyScene.rearCamera.id
+
         val markerMesh = SceneMeshes.meshOf(
             SceneMeshes.boxModel(0.06f, 0.06f, 0.06f),
             center = Vec3(0f, 0f, 0f),
@@ -147,7 +191,6 @@ private fun buildScene(
         marker.components[TransformComponent::class.java]?.setPosition(SceneMeshes.vec(cam.position))
         root.addChild(marker)
 
-        // Frustum sized to a readable fraction of the camera range.
         val frustumLen = cam.range * 0.6f
         val cap = frustumLen * Math.tan(Math.toRadians(cam.halfAngleDeg.toDouble())).toFloat()
         val frustumMesh = SceneMeshes.meshOf(
@@ -162,6 +205,11 @@ private fun buildScene(
             setEulerAngles(forwardEuler(cam.forward))
         }
         root.addChild(frustum)
+
+        if (isRear) {
+            handles.rearMarker = marker
+            handles.rearFrustum = frustum
+        }
     }
 }
 
